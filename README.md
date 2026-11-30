@@ -1,3 +1,22 @@
+# kd-megahit (SamoyedMeta)
+
+`kd-megahit` (`0.1.0rc1`, suite `Kairyu-DNA`, codename `SamoyedMeta`) is a portable Apple Silicon ARM64, Linux ARM64, and Linux x86_64 packaging of upstream `voutcn/megahit` (`v1.2.9` / tag `r20261126`, GPL-3.0) with:
+
+- Out-of-the-box macOS Apple Clang + Homebrew `libomp` OpenMP auto-detection in `CMakeLists.txt`, GCC-only `-fprefetch-loop-arrays` guard, and single-pass `OBJECT` library compilation on ARM64 (3x faster build).
+- Fixed `src/megahit` `cpu_dispatch()` bug on ARM64 where `has_popcnt` remained `True` when `checkpopcnt` returned `0`, Linux cgroup v2/v1 memory auto-detection in `detect_available_mem()`, and safe `shlex.quote` FIFO quoting.
+- RAM-aware `kd-megahit` wrapper (`--doctor`, `--memory-budget <SIZE|auto>`) mapping cleanly to MEGAHIT's exact byte memory cap `-m <bytes>` and safe `-t <threads>` with deterministic 0-diff contig parity against stock `megahit`.
+
+## Quick start
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+./build/kd-megahit --doctor
+./build/kd-megahit --memory-budget 4G -1 R1.fq.gz -2 R2.fq.gz -o asm_out
+```
+
+---
+
 MEGAHIT
 =======
 

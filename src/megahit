@@ -25,6 +25,7 @@ import json
 import logging
 import multiprocessing
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -552,12 +553,13 @@ def check_and_correct_option():
         raise Usage('--low-local-ratio should be in (0, 0.5].')
     if opt.cleaning_rounds <= 0:
         raise Usage('--cleaning-rounds must be >= 1')
-    if opt.num_cpu_threads > len(os.sched_getaffinity(0)):
-        logger.warning('Maximum number of available CPU thread is %d.' % len(os.sched_getaffinity(0)))
-        logger.warning('Number of thread is reset to the %d.' % len(os.sched_getaffinity(0)))
-        opt.num_cpu_threads = len(os.sched_getaffinity(0))
+    avail_cpus = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else multiprocessing.cpu_count()
+    if opt.num_cpu_threads > avail_cpus:
+        logger.warning('Maximum number of available CPU thread is %d.' % avail_cpus)
+        logger.warning('Number of thread is reset to the %d.' % avail_cpus)
+        opt.num_cpu_threads = avail_cpus
     if opt.num_cpu_threads == 0:
-        opt.num_cpu_threads = len(os.sched_getaffinity(0))
+        opt.num_cpu_threads = avail_cpus
     if opt.prune_depth < 0 and opt.prune_level < 3:
         opt.prune_depth = opt.min_count
     if opt.bubble_level < 0:
@@ -570,7 +572,7 @@ def check_and_correct_option():
 
 def find_test_data_path():
     script_path = software_info.script_path
-    for path in [os.path.join(script_path, '..'), os.path.join(script_path, '../share/megahit')]:
+    for path in [script_path, os.path.join(script_path, '..'), os.path.join(script_path, '../share/megahit')]:
         test_data_dir = abspath(os.path.join(path, 'test_data'))
         if os.path.isdir(test_data_dir) and all(
                 f in os.listdir(test_data_dir) for f in ['r1.il.fa.gz', 'r2.il.fa.bz2', 'r3_1.fa', 'r3_2.fa', 'r4.fa']):
@@ -594,19 +596,35 @@ def check_reads():
 
 
 def detect_available_mem():
+    host_mem = 0
     try:
         psize = os.sysconf('SC_PAGE_SIZE')
         pcount = os.sysconf('SC_PHYS_PAGES')
-        if psize < 0 or pcount < 0:
-            raise SystemError
-        return psize * pcount
-    except ValueError:
+        if psize > 0 and pcount > 0:
+            host_mem = psize * pcount
+    except (ValueError, OSError, AttributeError):
+        host_mem = 0
+
+    if host_mem <= 0:
         if sys.platform.find("darwin") != -1:
-            return int(float(os.popen("sysctl hw.memsize").readlines()[0].split()[1]))
+            host_mem = int(subprocess.check_output(["sysctl", "-n", "hw.memsize"]).decode().strip())
         elif sys.platform.find("linux") != -1:
-            return int(float(os.popen("free").readlines()[1].split()[1]) * 1024)
+            host_mem = int(float(os.popen("free").readlines()[1].split()[1]) * 1024)
         else:
-            raise
+            raise SystemError("Failed to detect physical memory")
+
+    if sys.platform.startswith("linux"):
+        for cg_path in ("/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"):
+            try:
+                with open(cg_path, "r") as fh:
+                    raw = fh.read().strip()
+                if raw and raw != "max":
+                    cg_val = int(raw)
+                    if 0 < cg_val < (1 << 50) and cg_val < host_mem:
+                        return cg_val
+            except Exception:
+                pass
+    return host_mem
 
 
 def cpu_dispatch():
@@ -625,6 +643,7 @@ def cpu_dispatch():
                 opt.has_popcnt = True
                 logger.info('Using megahit_core with POPCNT support')
             else:
+                opt.has_popcnt = False
                 logger.info('Using megahit_core without POPCNT and BMI2 support, '
                         'because the features not detected by CPUID ')
 
@@ -657,9 +676,9 @@ def remove_temp_after_assemble(kmer_k):
 
 def inpipe_cmd(file_name):
     if file_name.endswith('.gz'):
-        return 'gzip -cd ' + file_name
+        return 'gzip -cd ' + shlex.quote(file_name)
     elif file_name.endswith('.bz2'):
-        return 'bzip2 -cd ' + file_name
+        return 'bzip2 -cd ' + shlex.quote(file_name)
     else:
         return ''
 
@@ -708,7 +727,7 @@ def build_library():
         remove_if_exists(fifo_path)
         os.mkfifo(fifo_path)
         fifos.append(fifo_path)
-        p = subprocess.Popen('{0} > {1}'.format(command, fifo_path), shell=True, preexec_fn=os.setsid)
+        p = subprocess.Popen('{0} > {1}'.format(command, shlex.quote(fifo_path)), shell=True, preexec_fn=os.setsid)
         pipes.append(p)
 
     try:

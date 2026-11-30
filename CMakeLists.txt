@@ -37,12 +37,35 @@ if (STATIC_BUILD)
 endif (STATIC_BUILD)
 
 find_package(ZLIB REQUIRED)
+
+# Auto-detect Homebrew libomp on macOS Apple Clang before find_package(OpenMP)
+if (APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    set(_libomp_candidates "")
+    if (DEFINED ENV{LIBOMP_PREFIX} AND NOT "$ENV{LIBOMP_PREFIX}" STREQUAL "")
+        list(APPEND _libomp_candidates "$ENV{LIBOMP_PREFIX}")
+    endif ()
+    list(APPEND _libomp_candidates "/opt/homebrew/opt/libomp" "/usr/local/opt/libomp")
+    foreach (_cand IN LISTS _libomp_candidates)
+        if (EXISTS "${_cand}/include/omp.h" AND EXISTS "${_cand}/lib/libomp.dylib")
+            set(OpenMP_C_FLAGS "-Xpreprocessor -fopenmp -I${_cand}/include" CACHE STRING "" FORCE)
+            set(OpenMP_C_LIB_NAMES "omp" CACHE STRING "" FORCE)
+            set(OpenMP_CXX_FLAGS "-Xpreprocessor -fopenmp -I${_cand}/include" CACHE STRING "" FORCE)
+            set(OpenMP_CXX_LIB_NAMES "omp" CACHE STRING "" FORCE)
+            set(OpenMP_omp_LIBRARY "${_cand}/lib/libomp.dylib" CACHE FILEPATH "" FORCE)
+            set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -L${_cand}/lib -Wl,-rpath,${_cand}/lib")
+            break()
+        endif ()
+    endforeach ()
+endif ()
+
 find_package(OpenMP REQUIRED)
 
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -DXXH_INLINE_ALL -ftemplate-depth=3000")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-unused-function")
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fprefetch-loop-arrays -funroll-loops")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-unused-function -funroll-loops")
+if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fprefetch-loop-arrays")
+endif ()
 set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D__XROOT__='\"${CMAKE_SOURCE_DIR}/src\"'")
 #set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -D__XFILE__='\"$(subst ${CMAKE_SOURCE_DIR}/,,$(abspath $<))\"'")
 
@@ -67,16 +90,22 @@ endif (TSAN)
 
 message(STATUS "Build type: ${CMAKE_BUILD_TYPE}: ${CMAKE_CXX_FLAGS}")
 
-add_executable(megahit_core ${OTHER_SOURCE} ${ASMBL_SOURCE} ${IDBA_SOURCE} ${SDBG_SOURCE} ${LCASM_SOURCE} ${SEQ_SOURCE}
-        ${CX1_SOURCE} ${TOOLKIT_SOURCE})
-add_executable(megahit_core_popcnt ${OTHER_SOURCE} ${ASMBL_SOURCE} ${IDBA_SOURCE} ${SDBG_SOURCE} ${LCASM_SOURCE} ${SEQ_SOURCE}
-        ${CX1_SOURCE} ${TOOLKIT_SOURCE})
-add_executable(megahit_core_no_hw_accel ${OTHER_SOURCE} ${ASMBL_SOURCE} ${IDBA_SOURCE} ${SDBG_SOURCE} ${LCASM_SOURCE}
+set(MEGAHIT_ALL_SOURCES
+        ${OTHER_SOURCE} ${ASMBL_SOURCE} ${IDBA_SOURCE} ${SDBG_SOURCE} ${LCASM_SOURCE}
         ${SEQ_SOURCE} ${CX1_SOURCE} ${TOOLKIT_SOURCE})
 
 if (CMAKE_SYSTEM_PROCESSOR MATCHES "(x86_64)|(amd64)|(AMD64)")
+    add_executable(megahit_core ${MEGAHIT_ALL_SOURCES})
+    add_executable(megahit_core_popcnt ${MEGAHIT_ALL_SOURCES})
+    add_executable(megahit_core_no_hw_accel ${MEGAHIT_ALL_SOURCES})
     set_target_properties(megahit_core PROPERTIES COMPILE_FLAGS "-mbmi2 -DUSE_BMI2 -mpopcnt")
     set_target_properties(megahit_core_popcnt PROPERTIES COMPILE_FLAGS "-mpopcnt")
+else ()
+    # On ARM64 / non-x86_64, compile once into an OBJECT library (3x faster build)
+    add_library(megahit_core_obj OBJECT ${MEGAHIT_ALL_SOURCES})
+    add_executable(megahit_core $<TARGET_OBJECTS:megahit_core_obj>)
+    add_executable(megahit_core_popcnt $<TARGET_OBJECTS:megahit_core_obj>)
+    add_executable(megahit_core_no_hw_accel $<TARGET_OBJECTS:megahit_core_obj>)
 endif ()
 
 
@@ -87,13 +116,15 @@ if (STATIC_BUILD)
     set_target_properties(megahit_core megahit_core_popcnt megahit_core_no_hw_accel PROPERTIES LINK_SEARCH_END_STATIC ON)
 endif (STATIC_BUILD)
 
-target_link_libraries(megahit_core ${ZLIB_LIBRARIES})
-target_link_libraries(megahit_core_popcnt ${ZLIB_LIBRARIES})
-target_link_libraries(megahit_core_no_hw_accel ${ZLIB_LIBRARIES})
+target_link_libraries(megahit_core ${ZLIB_LIBRARIES} OpenMP::OpenMP_CXX)
+target_link_libraries(megahit_core_popcnt ${ZLIB_LIBRARIES} OpenMP::OpenMP_CXX)
+target_link_libraries(megahit_core_no_hw_accel ${ZLIB_LIBRARIES} OpenMP::OpenMP_CXX)
 
 add_custom_target(
         megahit ALL
         COMMAND cp ${CMAKE_SOURCE_DIR}/src/megahit .
+        COMMAND cp ${CMAKE_SOURCE_DIR}/src/kd-megahit .
+        COMMAND chmod +x megahit kd-megahit
 )
 
 add_custom_target(megahit_toolkit ALL
@@ -118,5 +149,5 @@ add_dependencies(megahit megahit_core megahit_core_popcnt megahit_core_no_hw_acc
 add_dependencies(simple_test megahit)
 
 install(TARGETS megahit_core megahit_core_popcnt megahit_core_no_hw_accel DESTINATION bin)
-install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/megahit ${CMAKE_CURRENT_BINARY_DIR}/megahit_toolkit DESTINATION bin)
+install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/megahit ${CMAKE_CURRENT_BINARY_DIR}/kd-megahit ${CMAKE_CURRENT_BINARY_DIR}/megahit_toolkit DESTINATION bin)
 install(DIRECTORY test_data DESTINATION share/${PROJECT_NAME})

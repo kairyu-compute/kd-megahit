@@ -4,6 +4,7 @@
 
 #include "base_engine.h"
 #include <omp.h>
+#include <atomic>
 #include <cmath>
 
 namespace {
@@ -319,10 +320,21 @@ void BaseSequenceSortingEngine::Lv1FetchAndSortLaunchMt() {
   Lv2ThreadStatus thread_status{};
   thread_status.thread_offset.resize(n_threads_, -1);
   thread_status.rank.resize(n_threads_, 0);
+  // Use a strictly monotonic atomic cursor instead of OpenMP schedule(dynamic):
+  // LLVM libomp work-stealing can hand a thread a smaller (later) bucket before
+  // a larger (earlier) bucket, overflowing the thread's first-bucket Lv2 slot.
+  std::atomic<unsigned> next_bucket(lv1_start_bucket_);
   omp_set_num_threads(n_threads_);
-#pragma omp parallel for schedule(dynamic)
-  for (auto i = lv1_start_bucket_; i < lv1_end_bucket_; ++i) {
-    Lv2Sort(&thread_status, i, omp_get_thread_num());
+#pragma omp parallel num_threads(n_threads_)
+  {
+    int tid = omp_get_thread_num();
+    while (true) {
+      unsigned b = next_bucket.fetch_add(1, std::memory_order_relaxed);
+      if (b >= lv1_end_bucket_) {
+        break;
+      }
+      Lv2Sort(&thread_status, b, tid);
+    }
   }
 }
 
